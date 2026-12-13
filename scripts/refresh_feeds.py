@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Refresh the Recent flicks shelf (Letterboxd RSS) and Recent jams deck
-(Last.fm API) in index.html. Safe by design: any fetch failure leaves the
+"""Refresh the Recent flicks shelf (Letterboxd) and Currently jamming deck
+(Spotify Web API) in index.html. Safe by design: any fetch failure leaves the
 current content in place and exits 0."""
 
+import base64
 import hashlib
 import html
 import json
@@ -19,12 +20,11 @@ INDEX = os.path.join(ROOT, "index.html")
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) term-site-feed-refresh"
 
 LETTERBOXD_USER = "term_2222"
-LASTFM_USER = "term22"
 SHELF_SIZE = 8
 
 
-def fetch(url, binary=False):
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
+def fetch(url, binary=False, headers=None, data=None):
+    req = urllib.request.Request(url, data=data, headers={"User-Agent": UA, **(headers or {})})
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
             data = r.read()
@@ -86,28 +86,49 @@ def refresh_flicks(index):
     return replace_block(index, "<!-- SHELF:START -->", "<!-- SHELF:END -->", "\n" + "\n".join(lines) + "\n")
 
 
+def spotify_token():
+    cid = os.environ.get("SPOTIFY_CLIENT_ID", "").strip()
+    secret = os.environ.get("SPOTIFY_CLIENT_SECRET", "").strip()
+    refresh = os.environ.get("SPOTIFY_REFRESH_TOKEN", "").strip()
+    if not (cid and secret and refresh):
+        return None
+    basic = base64.b64encode(f"{cid}:{secret}".encode()).decode()
+    body = urllib.parse.urlencode({"grant_type": "refresh_token", "refresh_token": refresh}).encode()
+    resp = json.loads(fetch("https://accounts.spotify.com/api/token", data=body, headers={
+        "Authorization": f"Basic {basic}",
+        "Content-Type": "application/x-www-form-urlencoded",
+    }))
+    return resp["access_token"]
+
+
+def latest_track(token):
+    """What's playing right now, else the most recently played track."""
+    auth = {"Authorization": f"Bearer {token}"}
+    now = fetch("https://api.spotify.com/v1/me/player/currently-playing?additional_types=track", headers=auth)
+    if now.strip():  # 204 No Content when nothing is playing
+        item = json.loads(now).get("item")
+        if item and item.get("type") == "track":
+            return item
+    recent = json.loads(fetch("https://api.spotify.com/v1/me/player/recently-played?limit=1", headers=auth))
+    items = recent.get("items") or []
+    return items[0]["track"] if items else None
+
+
 def refresh_jams(index):
-    key = os.environ.get("LASTFM_API_KEY", "").strip()
-    if not key:
-        print("jams: LASTFM_API_KEY not set, leaving deck unchanged")
+    token = spotify_token()
+    if not token:
+        print("jams: SPOTIFY_* secrets not set, leaving deck unchanged")
         return index
-    q = urllib.parse.urlencode({
-        "method": "user.getrecenttracks", "user": LASTFM_USER,
-        "api_key": key, "format": "json", "limit": 1,
-    })
-    data = json.loads(fetch(f"https://ws.audioscrobbler.com/2.0/?{q}"))
-    tracks = data.get("recenttracks", {}).get("track", [])
-    if not tracks:
-        print("jams: no scrobbles yet, leaving deck unchanged")
+    t = latest_track(token)
+    if not t:
+        print("jams: nothing played yet, leaving deck unchanged")
         return index
-    t = tracks[0] if isinstance(tracks, list) else tracks
     name = html.escape(t["name"], quote=True)
-    artist = html.escape(t["artist"]["#text"], quote=True)
-    url = html.escape(t.get("url", f"https://www.last.fm/user/{LASTFM_USER}"), quote=True)
+    artist = html.escape(", ".join(a["name"] for a in t.get("artists", [])), quote=True)
     label_tag = re.compile(r'<div class="disc-label[^"]*" style="background-image:[^"]*">')
-    images = [i["#text"] for i in t.get("image", []) if i.get("#text")]
+    images = [i["url"] for i in t.get("album", {}).get("images", []) if i.get("url")]
     if images:
-        art = fetch(images[-1], binary=True)
+        art = fetch(images[0], binary=True)  # Spotify lists the largest first
         with open(os.path.join(ROOT, "assets/album.jpg"), "wb") as fh:
             fh.write(art)
         v = hashlib.md5(art).hexdigest()[:8]

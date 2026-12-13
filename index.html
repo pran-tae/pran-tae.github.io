@@ -1159,21 +1159,20 @@
     }
   })();
 
-  // live jams: poll Last.fm from the page so the deck updates while I listen
+  // live jams: poll the Spotify relay (worker/) so the deck updates while I listen;
+  // the daily job's baked track shows if the relay can't be reached
   (() => {
-    const KEY = "b3fe55e942ea882c1642499692145109";
-    const USER = "term22";
+    const JAMS_URL = "https://jams.pran-tae.workers.dev/";
     const trackEl = document.querySelector(".track");
     const artistEl = document.querySelector(".artist");
     const label = document.querySelector(".disc-label");
+    const sleeveEl = deck.querySelector(".sleeve");
+    const reduced = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     let current = trackEl.textContent.trim() + "|" + artistEl.textContent.trim();
-    let synced = false;
+    let arrived = false;
     let timer = 0;
-    deck.classList.add("empty");
-    const emptyFallback = setTimeout(() => deck.classList.remove("empty"), 6000);
 
     function dockVars() {
-      const sleeveEl = deck.querySelector(".sleeve");
       const vr = vinyl.getBoundingClientRect();
       const sr = sleeveEl.getBoundingClientRect();
       const sw = parseFloat(getComputedStyle(sleeveEl).width);
@@ -1182,78 +1181,78 @@
       deck.style.setProperty("--ss", (sw / vr.width * 0.68).toFixed(2));
     }
 
-    async function poll() {
-      try {
-        const res = await fetch("https://ws.audioscrobbler.com/2.0/?method=user.getrecenttracks&user=" + USER + "&api_key=" + KEY + "&format=json&limit=1");
-        if (!res.ok) return;
-        const data = await res.json();
-        let t = data.recenttracks && data.recenttracks.track;
-        if (Array.isArray(t)) t = t[0];
-        if (!t) return;
-        const name = t.name;
-        const artist = t.artist["#text"];
-        if (!name || !artist) return;
-        const sig = name + "|" + artist;
-        if (sig === current) { synced = true; return; }
-        current = sig;
-        const firstSync = !synced;
-        synced = true;
-        const applyMedia = () => {
-            const imgs = (t.image || []).map((i) => i["#text"]).filter(Boolean);
-          if (imgs.length) {
-            label.classList.remove("default");
-            label.style.backgroundImage = "url('" + imgs[imgs.length - 1] + "')";
-          }
-        };
-        const applyText = () => {
-          trackEl.textContent = name;
-          artistEl.textContent = artist;
-        };
-        if (firstSync) {
-          clearTimeout(emptyFallback);
-          applyMedia();
-          applyText();
-          if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || !deck.classList.contains("empty")) {
-            deck.classList.remove("empty");
-            return;
-          }
-          dockVars();                     // the arrival: sleeve in, record onto the platter
-          deck.classList.add("swapping");
-          setTimeout(() => {
-            deck.classList.remove("empty");
-            vinyl.classList.add("load");
-          }, 420);
-          setTimeout(() => {
-            vinyl.classList.remove("load");
-            deck.classList.remove("swapping");
-          }, 1800);
-          return;
-        }
-        if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { applyMedia(); applyText(); return; }
-        const info = document.querySelector(".deck-info");
-        dockVars();
-        deck.classList.add("swapping");
-        const ghost = document.createElement("div");
-        ghost.className = "vinyl-ghost";
-        ghost.appendChild(vinyl.querySelector(".disc").cloneNode(true));
-        deck.appendChild(ghost);
-        vinyl.classList.add("waiting");           // hide the real deck while the ghost carries the old record out
-        applyMedia();
-        info.classList.add("swap");
-        setTimeout(applyText, 640);               // title changes while hidden mid-fade
-        setTimeout(() => {
-          vinyl.classList.remove("waiting");
-          vinyl.classList.add("load");            // then the new record comes in
-        }, 1060);
-        setTimeout(() => {
-          ghost.remove();
-          vinyl.classList.remove("load");
-          info.classList.remove("swap");
-          deck.classList.remove("swapping");
-        }, 2400);
-      } catch (e) { /* keep the baked deck */ }
+    // first record: slide it from the sleeve onto the platter (once)
+    function arrive() {
+      if (arrived) return;
+      arrived = true;
+      clearTimeout(fallback);
+      if (reduced()) { deck.classList.remove("empty"); return; }
+      dockVars();
+      deck.classList.add("swapping");
+      setTimeout(() => {
+        deck.classList.remove("empty");
+        vinyl.classList.add("load");
+      }, 420);
+      setTimeout(() => {
+        vinyl.classList.remove("load");
+        deck.classList.remove("swapping");
+      }, 1800);
+    }
+    const fallback = setTimeout(arrive, JAMS_URL ? 3000 : 500);
+
+    function applyMedia(image) {
+      if (!image) return;
+      label.classList.remove("default");
+      label.style.backgroundImage = "url('" + image + "')";
     }
 
+    // later changes: the old record leaves, the new one comes in
+    function swap(t) {
+      if (reduced()) { applyMedia(t.image); trackEl.textContent = t.name; artistEl.textContent = t.artist; return; }
+      const info = document.querySelector(".deck-info");
+      dockVars();
+      deck.classList.add("swapping");
+      const ghost = document.createElement("div");
+      ghost.className = "vinyl-ghost";
+      ghost.appendChild(vinyl.querySelector(".disc").cloneNode(true));
+      deck.appendChild(ghost);
+      vinyl.classList.add("waiting");
+      applyMedia(t.image);
+      info.classList.add("swap");
+      setTimeout(() => { trackEl.textContent = t.name; artistEl.textContent = t.artist; }, 640);
+      setTimeout(() => {
+        vinyl.classList.remove("waiting");
+        vinyl.classList.add("load");
+      }, 1060);
+      setTimeout(() => {
+        ghost.remove();
+        vinyl.classList.remove("load");
+        info.classList.remove("swap");
+        deck.classList.remove("swapping");
+      }, 2400);
+    }
+
+    async function poll() {
+      try {
+        const res = await fetch(JAMS_URL);
+        if (!res.ok) throw new Error(res.status);
+        const t = await res.json();
+        if (!t || !t.name || !t.artist) throw new Error("empty");
+        const sig = t.name + "|" + t.artist;
+        if (sig === current) { arrive(); return; }
+        current = sig;
+        if (!arrived) {                       // page just opened: show the live track as it arrives
+          applyMedia(t.image);
+          trackEl.textContent = t.name;
+          artistEl.textContent = t.artist;
+          arrive();
+          return;
+        }
+        swap(t);
+      } catch (e) { arrive(); /* keep the baked deck */ }
+    }
+
+    if (!JAMS_URL) return;
     function start() { if (!timer) { poll(); timer = setInterval(poll, 45000); } }
     function stop() { clearInterval(timer); timer = 0; }
     document.addEventListener("visibilitychange", () => (document.hidden ? stop() : start()));
