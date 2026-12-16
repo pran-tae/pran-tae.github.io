@@ -19,7 +19,6 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 INDEX = os.path.join(ROOT, "index.html")
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) term-site-feed-refresh"
 
-LETTERBOXD_USER = "term_2222"
 SHELF_SIZE = 8
 
 
@@ -77,7 +76,7 @@ def refresh_flicks(index):
             fh.write(data)
         path += "?v=" + hashlib.md5(data).hexdigest()[:8]
         t = html.escape(f["title"], quote=True)
-        link = f"https://letterboxd.com/{LETTERBOXD_USER}/film/{f['slug']}/"
+        link = f"https://letterboxd.com/film/{f['slug']}/"  # the film page; per-user pages exist only for diary entries
         lines.append(
             f'        <a class="case" style="--n:{n};--z:{SHELF_SIZE - n}" href="{link}" '
             f'data-title="{t}" data-stars="{f["stars"]}" target="_blank" rel="noopener">'

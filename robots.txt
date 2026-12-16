@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://pran-tae.github.io/sitemap.xml
